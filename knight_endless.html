@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>小騎士無盡戰</title>
+<style>
+  html,body{margin:0;height:100%;background:#050609;color:#8a93a8;font-family:"Microsoft JhengHei",system-ui,sans-serif}
+  body{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px}
+  canvas{width:min(100vw,calc((100vh - 70px) * 16 / 9));height:auto;display:block;background:#000;border:1px solid #1a1f2c}
+  #help{font-size:13px;text-align:center;padding:0 12px;line-height:1.7}
+</style>
+</head>
+<body>
+<canvas id="c" width="960" height="540"></canvas>
+<div id="help">方向鍵 / WASD 移動 ・ Z / Space 跳躍（可二段跳）・ X 攻擊 ・ C / Shift 衝刺<br>敵人會越來越多、越來越快，撐越久分數越高 ・ R 重新開始</div>
+<script>
+const W=960,H=540,FLOOR=500;
+const GRAV=2000,MOVE=260,JUMP=-640,DJUMP=-560,MAXFALL=900;
+const BEST_KEY='hk_endless_best_v1';
+
+// 唯一的地圖
+const SOLIDS=[
+  [0,0,W,20],            // 天花板
+  [0,FLOOR,W,H-FLOOR],   // 地板
+  [0,20,20,FLOOR-20],    // 左牆
+  [W-20,20,20,FLOOR-20], // 右牆
+  [120,400,160,20],
+  [680,400,160,20],
+  [380,330,200,20],
+  [40,240,160,20],
+  [760,240,160,20],
+  [380,170,200,20]
+];
+
+const cv=document.getElementById('c');
+const ctx=cv.getContext('2d');
+const KEYMAP={ArrowLeft:'left',KeyA:'left',ArrowRight:'right',KeyD:'right',
+  Space:'jump',KeyZ:'jump',KeyX:'attack',KeyC:'dash',ShiftLeft:'dash',ShiftRight:'dash',KeyR:'reset'};
+const keys={};
+let pressed={};
+addEventListener('keydown',e=>{
+  const a=KEYMAP[e.code]; if(!a) return;
+  e.preventDefault();
+  if(!keys[a]) pressed[a]=true;
+  keys[a]=true;
+});
+addEventListener('keyup',e=>{const a=KEYMAP[e.code]; if(a) keys[a]=false;});
+addEventListener('blur',()=>{for(const k in keys) keys[k]=false;});
+
+let S=null, T=0;
+
+// ---------- 碰撞工具 ----------
+function ov(a,b){return a.x<b[0]+b[2]&&a.x+a.w>b[0]&&a.y<b[1]+b[3]&&a.y+a.h>b[1];}
+function moveX(b,dx,solids){
+  b.x+=dx; let hit=false;
+  for(const s of solids){
+    if(ov(b,s)){hit=true; if(dx>0) b.x=s[0]-b.w; else if(dx<0) b.x=s[0]+s[2];}
+  }
+  return hit;
+}
+function moveY(b,dy,solids){
+  b.y+=dy; let land=false, ceil=false;
+  for(const s of solids){
+    if(ov(b,s)){
+      if(dy>0){b.y=s[1]-b.h; land=true;}
+      else if(dy<0){b.y=s[1]+s[3]; ceil=true;}
+    }
+  }
+  return {land,ceil};
+}
+function grounded(b,solids){
+  const probe={x:b.x,y:b.y+b.h,w:b.w,h:1};
+  return solids.some(s=>ov(probe,s));
+}
+
+// ---------- 存檔（最高分） ----------
+function readBest(){
+  try{const v=parseInt(localStorage.getItem(BEST_KEY),10); return isNaN(v)?0:v;}catch(e){return 0;}
+}
+function saveBest(){
+  try{localStorage.setItem(BEST_KEY,String(S.best));}catch(e){}
+}
+
+// ---------- 狀態 ----------
+function newState(){
+  return {
+    t:0, score:0, kills:0, over:false,
+    best:readBest(),
+    p:{x:460,y:440,w:24,h:40,vx:0,vy:0,kbx:0,onG:false,jumps:1,face:1,
+       dashT:0,dashCD:0,atkT:0,atkCD:0,inv:0,hp:3,maxHp:3},
+    enemies:[], spawnT:1.5, swing:0,
+    pops:[]
+  };
+}
+function reset(){ S=newState(); }
+
+function gameOver(){
+  S.over=true;
+  if(Math.floor(S.score)>S.best){ S.best=Math.floor(S.score); saveBest(); }
+}
+
+function killEnemy(e){
+  e.dead=true;
+  S.kills++;
+  S.score+=100;
+  S.pops.push({x:e.x+e.w/2,y:e.y,text:'+100',t:0.8});
+}
+
+function damage(d){
+  const p=S.p;
+  p.hp--; p.inv=1.0; p.kbx=d*320; p.vy=-300;
+  if(p.hp<=0) gameOver();
+}
+
+// ---------- 生怪 ----------
+function spawnEnemy(){
+  const heavy=S.t>45 && Math.random()<0.3;
+  const top=Math.random()<0.5;
+  let x,y;
+  if(top){ x=60+Math.random()*840; y=30; }
+  else { x=Math.random()<0.5?30:W-70; y=FLOOR-28; }
+  const speed=heavy?Math.min(110,(60+S.t*0.6)*0.6):Math.min(190,60+S.t*0.9);
+  S.enemies.push({
+    x,y,w:heavy?44:36,h:heavy?36:28,vy:0,kx:0,speed,
+    hp:heavy?2:1,heavy,flash:0,hitSwing:-1,dead:false,onG:false
+  });
+}
+function updateSpawn(dt){
+  S.spawnT-=dt;
+  if(S.spawnT>0) return;
+  const cap=Math.min(60,8+Math.floor(S.t/6));
+  const n=1+Math.floor(S.t/30);
+  for(let i=0;i<n && S.enemies.length<cap;i++) spawnEnemy();
+  S.spawnT=Math.max(0.45,2.5-S.t*0.02);
+}
+
+// ---------- 更新 ----------
+function updatePlayer(dt){
+  const p=S.p;
+  p.atkCD=Math.max(0,p.atkCD-dt); p.atkT=Math.max(0,p.atkT-dt);
+  p.dashCD=Math.max(0,p.dashCD-dt); p.dashT=Math.max(0,p.dashT-dt);
+  p.inv=Math.max(0,p.inv-dt);
+  const dir=(keys.right?1:0)-(keys.left?1:0);
+  if(dir) p.face=dir;
+
+  if(pressed.dash && p.dashCD<=0){p.dashT=0.18; p.dashCD=0.55; p.inv=Math.max(p.inv,0.2);}
+  if(pressed.jump){
+    if(p.onG) p.vy=JUMP;
+    else if(p.jumps>0){p.vy=DJUMP; p.jumps--;}
+  }
+  if(!keys.jump && p.vy<0 && p.dashT<=0) p.vy*=0.9;
+  if(pressed.attack && p.atkCD<=0){p.atkT=0.2; p.atkCD=0.32; S.swing++;}
+
+  if(p.dashT>0){p.vx=p.face*720; p.vy=0;}
+  else {p.vx=dir*MOVE; p.vy=Math.min(p.vy+GRAV*dt,MAXFALL);}
+
+  const kb=p.kbx; p.kbx*=0.85;
+  moveX(p,(p.vx+kb)*dt,SOLIDS);
+  const r=moveY(p,p.vy*dt,SOLIDS);
+  if(r.land||r.ceil) p.vy=0;
+  p.onG=grounded(p,SOLIDS);
+  if(p.onG) p.jumps=1;
+}
+function updateEnemies(dt){
+  const p=S.p;
+  for(const e of S.enemies){
+    if(e.dead) continue;
+    e.flash=Math.max(0,e.flash-dt);
+    e.kx*=0.85;
+    const pcx=p.x+p.w/2, ecx=e.x+e.w/2;
+    const dir=pcx>=ecx?1:-1;
+    const hitW=moveX(e,(dir*e.speed+e.kx)*dt,SOLIDS);
+    // 撞牆或玩家在上方時會跳
+    if(e.onG && (hitW || (p.y < e.y-60 && Math.abs(pcx-ecx)<140 && Math.random()<dt*2))) e.vy=-640;
+    e.vy=Math.min(e.vy+GRAV*dt,MAXFALL);
+    const r=moveY(e,e.vy*dt,SOLIDS);
+    if(r.land||r.ceil) e.vy=0;
+    e.onG=grounded(e,SOLIDS);
+  }
+}
+function updateCombat(){
+  const p=S.p;
+  if(p.atkT>0){
+    const hb={x:p.face>0?p.x+p.w:p.x-50,y:p.y+4,w:50,h:36};
+    for(const e of S.enemies){
+      if(e.dead || e.hitSwing===S.swing) continue;
+      if(ov(hb,[e.x,e.y,e.w,e.h])){
+        e.hitSwing=S.swing; e.hp--; e.flash=0.12; e.kx=p.face*380; e.vy=-200;
+        if(e.hp<=0) killEnemy(e);
+      }
+    }
+  }
+  if(p.inv<=0 && p.dashT<=0){
+    for(const e of S.enemies){
+      if(!e.dead && ov(p,[e.x,e.y,e.w,e.h])){
+        damage((e.x+e.w/2>p.x+p.w/2)?-1:1);
+        break;
+      }
+    }
+  }
+}
+function update(dt){
+  if(pressed.reset){reset(); return;}
+  if(S.over) return;
+  S.t+=dt;
+  S.score+=dt*10;   // 存活每秒 10 分
+  updateSpawn(dt);
+  updatePlayer(dt);
+  updateEnemies(dt);
+  updateCombat();
+  S.enemies=S.enemies.filter(e=>!e.dead);
+  for(const pop of S.pops){pop.t-=dt; pop.y-=40*dt;}
+  S.pops=S.pops.filter(pop=>pop.t>0);
+}
+
+// ---------- 繪製 ----------
+function drawPlayer(){
+  const p=S.p, x=Math.round(p.x), y=Math.round(p.y), f=p.face;
+  ctx.save();
+  if(p.inv>0 && Math.floor(T*14)%2===0) ctx.globalAlpha=0.3;
+  const sway=p.dashT>0?0:Math.sin(T*9)*2;
+  ctx.fillStyle='#06070b';
+  ctx.beginPath();
+  ctx.moveTo(x+12-f*3,y+15);
+  ctx.lineTo(x+12-f*16,y+30+sway);
+  ctx.lineTo(x+12-f*12,y+40+sway*0.5);
+  ctx.lineTo(x+12-f*2,y+36);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle='#0a0b10'; ctx.fillRect(x+5,y+14,14,18);
+  ctx.fillStyle='#e6ebf5'; ctx.fillRect(x+5,y+2,14,13);
+  ctx.fillStyle='#0a0b10'; ctx.fillRect(x+(f>0?12:7),y+6,3,4);
+  ctx.fillStyle='#e6ebf5'; ctx.fillRect(x+6,y-4,3,7); ctx.fillRect(x+15,y-4,3,7);
+  if(p.atkT>0){
+    const a0=f>0?-0.9:Math.PI-0.9, a1=f>0?0.9:Math.PI+0.9;
+    ctx.strokeStyle='rgba(223,232,255,'+(p.atkT/0.2)+')';
+    ctx.lineWidth=5; ctx.lineCap='round';
+    ctx.beginPath(); ctx.arc(x+12,y+20,34,a0,a1); ctx.stroke();
+  }
+  ctx.restore();
+}
+function fmtTime(sec){
+  const s=Math.floor(sec), m=Math.floor(s/60);
+  return String(m).padStart(2,'0')+':'+String(s%60).padStart(2,'0');
+}
+function draw(){
+  const g=ctx.createLinearGradient(0,0,0,H);
+  g.addColorStop(0,'#14203a'); g.addColorStop(1,'#04050a');
+  ctx.fillStyle=g; ctx.fillRect(0,0,W,H);
+
+  ctx.fillStyle='rgba(190,210,255,0.35)';
+  for(let i=0;i<50;i++){
+    const x=W-((i*137.5+T*(12+(i%5)*5))%W);
+    const y=(i*97.3+T*8*(i%3+1))%H;
+    ctx.fillRect(x,y,2,2);
+  }
+
+  ctx.fillStyle='#1b2032';
+  for(const s of SOLIDS) ctx.fillRect(s[0],s[1],s[2],s[3]);
+  ctx.fillStyle='#3d4a6b';
+  for(const s of SOLIDS) ctx.fillRect(s[0],s[1],s[2],3);
+
+  // 敵人
+  for(const e of S.enemies){
+    const cx=e.x+e.w/2, cy=e.y+e.h/2;
+    const dirF=S.p.x+S.p.w/2>=cx?1:-1;
+    ctx.fillStyle=e.flash>0?'#ffffff':(e.heavy?'#5a2f3a':'#2f3b58');
+    ctx.beginPath(); ctx.ellipse(cx,cy,e.w/2,e.h/2,0,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle='#ffe06b';
+    ctx.fillRect(cx-4+dirF*3,cy-5,4,4);
+    ctx.fillRect(cx+2+dirF*3,cy-5,4,4);
+  }
+
+  drawPlayer();
+
+  // 生命值
+  for(let i=0;i<S.p.maxHp;i++){
+    ctx.fillStyle=i<S.p.hp?'#e8edf7':'#262c3d';
+    ctx.fillRect(20+i*26,20,18,20);
+  }
+
+  // 分數與資訊
+  ctx.textAlign='right';
+  ctx.fillStyle='#e8edf7';
+  ctx.font='bold 22px "Microsoft JhengHei",sans-serif';
+  ctx.fillText('分數 '+Math.floor(S.score),W-20,38);
+  ctx.font='15px "Microsoft JhengHei",sans-serif';
+  ctx.fillStyle='#aab4cc';
+  ctx.fillText('時間 '+fmtTime(S.t)+'  ・  擊殺 '+S.kills+'  ・  最高 '+Math.max(S.best,Math.floor(S.score)),W-20,62);
+
+  // 擊殺飄字
+  ctx.textAlign='center';
+  ctx.font='bold 18px "Microsoft JhengHei",sans-serif';
+  for(const pop of S.pops){
+    ctx.globalAlpha=Math.max(0,Math.min(1,pop.t/0.8));
+    ctx.fillStyle='#ffd27a';
+    ctx.fillText(pop.text,pop.x,pop.y);
+  }
+  ctx.globalAlpha=1;
+
+  // 遊戲結束畫面
+  if(S.over){
+    ctx.fillStyle='rgba(0,0,0,0.6)'; ctx.fillRect(0,0,W,H);
+    ctx.textAlign='center';
+    ctx.fillStyle='#e8edf7';
+    ctx.font='bold 48px "Microsoft JhengHei",sans-serif';
+    ctx.fillText('遊戲結束',W/2,200);
+    ctx.font='24px "Microsoft JhengHei",sans-serif';
+    ctx.fillStyle='#ffd27a';
+    ctx.fillText('本局分數 '+Math.floor(S.score),W/2,262);
+    ctx.fillStyle='#aab4cc';
+    ctx.font='18px "Microsoft JhengHei",sans-serif';
+    ctx.fillText('存活 '+fmtTime(S.t)+'  ・  擊殺 '+S.kills+'  ・  最高分 '+S.best,W/2,300);
+    ctx.fillStyle='#e8edf7';
+    ctx.font='20px "Microsoft JhengHei",sans-serif';
+    ctx.fillText('按 R 重新開始',W/2,360);
+  }
+  ctx.textAlign='left';
+}
+
+// ---------- 啟動 ----------
+S=newState();
+let last=performance.now();
+function frame(now){
+  const dt=Math.min(0.033,(now-last)/1000);
+  last=now; T+=dt;
+  update(dt);
+  draw();
+  pressed={};
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
