@@ -2,17 +2,41 @@
 <html lang="zh-Hant">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <title>小騎士無盡戰</title>
 <style>
-  html,body{margin:0;height:100%;background:#050609;color:#8a93a8;font-family:"Microsoft JhengHei",system-ui,sans-serif}
+  html,body{margin:0;height:100%;background:#050609;color:#8a93a8;font-family:"Microsoft JhengHei",system-ui,sans-serif;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none}
   body{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px}
-  canvas{width:min(100vw,calc((100vh - 70px) * 16 / 9));height:auto;display:block;background:#000;border:1px solid #1a1f2c}
+  #wrap{position:relative;width:min(100vw,calc((100vh - 70px) * 16 / 9))}
+  canvas{width:100%;height:auto;display:block;background:#000;border:1px solid #1a1f2c}
   #help{font-size:13px;text-align:center;padding:0 12px;line-height:1.7}
+  /* 手機觸控按鈕 */
+  #touch{display:none;position:absolute;left:0;right:0;top:0;bottom:0;pointer-events:none}
+  .grp{position:absolute;bottom:10px;display:flex;gap:10px;pointer-events:auto}
+  .grp.l{left:10px} .grp.r{right:10px}
+  #touch button{width:64px;height:64px;border-radius:50%;border:2px solid rgba(255,255,255,.35);background:rgba(20,25,40,.6);color:#e8edf7;font-size:17px;font-weight:bold;font-family:inherit;padding:0;touch-action:none}
+  #touch button.on{background:rgba(120,160,255,.55)}
+  #rot{display:none;position:fixed;top:0;left:0;right:0;padding:6px;background:rgba(0,0,0,.7);color:#ffd27a;text-align:center;font-size:14px;z-index:5}
+  @media (hover:none) and (pointer:coarse){
+    #touch{display:block}
+    #help{display:none}
+    #rot{display:block}
+    #rot.hide{display:none}
+  }
+  @media (hover:none) and (pointer:coarse) and (orientation:landscape){
+    #rot{display:none}
+  }
 </style>
 </head>
 <body>
-<canvas id="c" width="960" height="540"></canvas>
+<div id="rot">請橫向握持手機遊玩（畫面下方為操作按鈕）</div>
+<div id="wrap">
+  <canvas id="c" width="960" height="540"></canvas>
+  <div id="touch">
+    <div class="grp l"><button data-k="left">◀</button><button data-k="right">▶</button></div>
+    <div class="grp r"><button data-k="dash">衝</button><button data-k="attack">攻</button><button data-k="jump">跳</button></div>
+  </div>
+</div>
 <div id="help">方向鍵 / WASD 移動 ・ Z / Space 跳躍（可二段跳）・ X 攻擊 ・ C / Shift 衝刺<br>敵人會越來越多、越來越快，撐越久分數越高 ・ R 重新開始</div>
 <script>
 const W=960,H=540,FLOOR=500;
@@ -47,6 +71,29 @@ addEventListener('keydown',e=>{
 });
 addEventListener('keyup',e=>{const a=KEYMAP[e.code]; if(a) keys[a]=false;});
 addEventListener('blur',()=>{for(const k in keys) keys[k]=false;});
+
+// 觸控按鈕：按下等同於按住對應按鍵
+document.querySelectorAll('#touch button').forEach(b=>{
+  const k=b.dataset.k;
+  const down=e=>{
+    e.preventDefault();
+    if(S && S.over){ reset(); return; }
+    if(!keys[k]) pressed[k]=true;
+    keys[k]=true;
+    b.classList.add('on');
+  };
+  const up=e=>{
+    e.preventDefault();
+    keys[k]=false;
+    b.classList.remove('on');
+  };
+  b.addEventListener('pointerdown',down);
+  b.addEventListener('pointerup',up);
+  b.addEventListener('pointercancel',up);
+  b.addEventListener('pointerleave',up);
+});
+// 遊戲結束後點畫面即可重新開始（手機用）
+cv.addEventListener('pointerdown',()=>{ if(S && S.over) reset(); });
 
 let S=null, T=0;
 
@@ -313,7 +360,7 @@ function draw(){
     ctx.fillText('存活 '+fmtTime(S.t)+'  ・  擊殺 '+S.kills+'  ・  最高分 '+S.best,W/2,300);
     ctx.fillStyle='#e8edf7';
     ctx.font='20px "Microsoft JhengHei",sans-serif';
-    ctx.fillText('按 R 重新開始',W/2,360);
+    ctx.fillText('按 R 或點畫面重新開始',W/2,360);
   }
   ctx.textAlign='left';
 }
